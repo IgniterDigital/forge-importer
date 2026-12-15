@@ -408,7 +408,8 @@ export async function captureSite({ origin, outDir, maxPages = 30, log = () => {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, ignoreHTTPSErrors: true });
     ctx.on("response", async (res) => {
       const type = (res.headers()["content-type"] ?? "").split(";")[0].trim();
-      if (!ASSET_TYPES.test(type) || res.status() >= 400) return;
+      // Only whole files: a video streams in pieces (206), and a piece saved as the file is broken.
+      if (!ASSET_TYPES.test(type) || res.status() !== 200) return;
       try {
         save(res.url(), await res.body(), type);
       } catch {
@@ -503,7 +504,9 @@ export async function captureSite({ origin, outDir, maxPages = 30, log = () => {
     // Every file the copy points at, downloaded if the browser didn't already.
     const wanted = new Set();
     const scan = (text) => {
-      for (const m of text.matchAll(/url\(\s*"(https?:[^"]+)"\s*\)/g)) wanted.add(m[1]);
+      // url("…"), url('…'), url(…) and, inside style attributes, url(&quot;…&quot;)
+      for (const m of text.matchAll(/url\(\s*(?:&quot;|["'])?(https?:[^"')&]+(?:&amp;[^"')&]+)*)(?:&quot;|["'])?\s*\)/g))
+        wanted.add(m[1].replace(/&amp;/g, "&"));
       for (const m of text.matchAll(/\s(?:src|poster|href)="(https?:[^"]+)"/g)) if (!/^https?:\/\/[^/]+\/?$/.test(m[1])) wanted.add(m[1].replace(/&amp;/g, "&"));
     };
     scan(allCss);
