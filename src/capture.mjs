@@ -332,6 +332,167 @@ async function closePopups(page) {
   return closed;
 }
 
+/**
+ * Runs in the page. Many sites only draw a drop-down menu, a phone menu or an accordion answer
+ * while it is open (React and friends), so a plain copy has nothing to open. This opens each one
+ * the way a visitor would (hover in the header, click elsewhere), keeps a copy of what appeared,
+ * closes it again, and marks the trigger:
+ *   data-forge-hover="r1" / data-forge-toggle="r1"  on what opens it
+ *   data-forge-panel="r1"                           on the hidden copy of what it opens
+ * Forge's own small script then opens and closes the copies. Copies are put into the page by
+ * plantReveals() once all probing is done. `where`: "header" | "header-phone" | "main".
+ */
+async function probeReveals(where) {
+  const S = (window.__forgeReveal ??= { n: 0, plant: [] });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const visible = (el) => {
+    const r = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && cs.visibility !== "hidden" && cs.display !== "none";
+  };
+  const addTo = (el, attr, id) => el.setAttribute(attr, [el.getAttribute(attr), id].filter(Boolean).join(" "));
+  const dropFrom = (attr, id) => {
+    for (const el of document.querySelectorAll(`[${attr}~="${id}"]`)) {
+      const rest = el.getAttribute(attr).split(" ").filter((x) => x !== id).join(" ");
+      if (rest) el.setAttribute(attr, rest);
+      else el.removeAttribute(attr);
+    }
+  };
+  const watch = () => {
+    const added = [];
+    const mo = new MutationObserver((ms) => {
+      for (const m of ms) for (const a of m.addedNodes) if (a.nodeType === 1) added.push(a);
+    });
+    mo.observe(document.body, { childList: true, subtree: true });
+    return () => {
+      mo.disconnect();
+      return added;
+    };
+  };
+  const tops = (added, el) =>
+    added.filter(
+      (a) =>
+        a.isConnected &&
+        !el.contains(a) &&
+        !/^(SCRIPT|STYLE|LINK|SVG|PATH)$/i.test(a.tagName) &&
+        !a.closest("svg") &&
+        !added.some((b) => b !== a && b.contains(a)) &&
+        visible(a),
+    );
+  const fire = (el, kind, on) => {
+    if (kind === "click") return el.click();
+    el.dispatchEvent(new MouseEvent(on ? "mouseover" : "mouseout", { bubbles: true, cancelable: true, view: window, relatedTarget: on ? null : document.body }));
+  };
+  const header = document.querySelector("header, [role=banner]") ?? document.querySelector("nav");
+  const footer = document.querySelector("footer, [role=contentinfo]");
+  const marked = (el) => el.hasAttribute("data-forge-toggle") || el.closest("[data-forge-hover]") || el.closest("[data-forge-panel]");
+  const DENY = /\b(next|prev|previous|submit|send|search|play|pause|subscribe|sign|log ?in|add to|buy|share|copy|accept|reject|close)\b/i;
+  const clickable = (root) =>
+    [...root.querySelectorAll("button, [role=button], [aria-expanded], [aria-haspopup]")].filter(
+      (el) =>
+        visible(el) &&
+        !marked(el) &&
+        !el.closest("form, [role=tablist], a[href]") &&
+        el.getAttribute("type") !== "submit" &&
+        !el.disabled &&
+        (el.querySelector("svg, img, i") || el.hasAttribute("aria-expanded") || el.hasAttribute("aria-haspopup") || el.hasAttribute("aria-controls")) &&
+        !DENY.test((el.innerText || el.getAttribute("aria-label") || "").slice(0, 80)),
+    );
+
+  const reveal = async (el, kind, depth) => {
+    if (!el.isConnected || marked(el)) return false;
+    const before = location.href;
+    let stop = watch();
+    fire(el, kind, true);
+    await wait(380);
+    const opened = tops(stop(), el);
+    if (location.href !== before) {
+      history.back();
+      await wait(700);
+      return false;
+    }
+    if (!opened.length) {
+      // Nothing new was drawn. Put a click back as it was (it may have switched something on).
+      fire(el, kind, false);
+      await wait(150);
+      return false;
+    }
+    const id = "r" + ++S.n;
+    // Things that open inside what just opened (a phone menu's own sub-menus).
+    if (depth < 1) for (const t of opened) for (const b of clickable(t).slice(0, 12)) await reveal(b, "click", depth + 1);
+    const records = opened.map((t, k) => {
+      const key = `${id}.${k}`;
+      const prev = t.previousElementSibling;
+      if (prev) addTo(prev, "data-forge-after", key);
+      else if (t.parentElement) addTo(t.parentElement, "data-forge-in", key);
+      const copy = t.cloneNode(true);
+      copy.setAttribute("data-forge-panel", id);
+      return { key, node: copy };
+    });
+    const zone = kind === "hover" && opened[0].parentElement?.contains(el) ? opened[0].parentElement : el;
+    addTo(zone, kind === "hover" ? "data-forge-hover" : "data-forge-toggle", id);
+
+    stop = watch();
+    fire(el, kind, false);
+    await wait(380);
+    if (opened.some((t) => t.isConnected) && kind === "click") {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await wait(300);
+    }
+    const reopened = tops(stop(), el);
+    if (opened.some((t) => t.isConnected) || reopened.length) {
+      // It didn't close like a menu does (a slider, a tab, a pop-up): not ours to replay.
+      dropFrom("data-forge-hover", id);
+      dropFrom("data-forge-toggle", id);
+      for (const r of records) {
+        dropFrom("data-forge-after", r.key);
+        dropFrom("data-forge-in", r.key);
+      }
+      return false;
+    }
+    S.plant.push(...records);
+    return true;
+  };
+
+  let found = 0;
+  if (where === "header" && header) {
+    // Hover: anything in the header with a little arrow or icon beside its words.
+    const hover = [...new Set([...header.querySelectorAll("svg, [aria-haspopup]")].map((x) => (x.tagName.toLowerCase() === "svg" ? x.parentElement : x)))]
+      .filter((el) => el && visible(el) && (el.innerText || "").trim() && (el.innerText || "").length < 60)
+      .slice(0, 16);
+    for (const el of hover) if (await reveal(el, "hover", 0)) found++;
+    for (const el of clickable(header).slice(0, 10)) if (await reveal(el, "click", 0)) found++;
+  } else if (where === "header-phone" && header) {
+    for (const el of clickable(header).slice(0, 6)) if (await reveal(el, "click", 0)) found++;
+  } else if (where === "main") {
+    const list = clickable(document.body).filter((el) => !(header && header.contains(el)) && !(footer && footer.contains(el)));
+    for (const el of list.slice(0, 40)) if (await reveal(el, "click", 0)) found++;
+  }
+  return found;
+}
+
+/** Runs in the page: puts the copies probeReveals made where each one appeared, closed. */
+function plantReveals() {
+  const S = window.__forgeReveal;
+  if (!S?.plant.length) return 0;
+  let n = 0;
+  // Outer copies first: a menu's sub-menus are placed inside its copy.
+  for (const r of [...S.plant].reverse()) {
+    const after = document.querySelector(`[data-forge-after~="${r.key}"]`);
+    const into = after ? null : document.querySelector(`[data-forge-in~="${r.key}"]`);
+    if (after) after.after(r.node);
+    else if (into) into.prepend(r.node);
+    else continue;
+    n++;
+  }
+  S.plant = [];
+  // Closed until opened. The same rule ships with Forge's pages.
+  const st = document.createElement("style");
+  st.textContent = "[data-forge-panel]:not([data-open]){display:none!important}";
+  document.head.append(st);
+  return n;
+}
+
 const normalPath = (p) => {
   try {
     const u = new URL(p, "http://x");
@@ -468,12 +629,21 @@ export async function captureSite({ origin, outDir, maxPages = 30, log = () => {
         await closePopups(page);
         const shotDesktop = await page.screenshot({ fullPage: true, type: "jpeg", quality: 60 });
         save(`shot:${path}:desktop`, shotDesktop, "image/jpeg");
+        // Menus, drop-downs and accordions that are only drawn while open (see probeReveals).
+        // The header is taken from the first page, so its menus are opened there only.
+        const first = !pages.length;
+        const probe = (where) => page.evaluate(probeReveals, where).catch(() => 0);
+        let reveals = first ? await probe("header") : 0;
+        reveals += await probe("main");
         await page.setViewportSize({ width: 390, height: 844 });
         await page.waitForTimeout(500);
         const shotPhone = await page.screenshot({ fullPage: true, type: "jpeg", quality: 60 });
         save(`shot:${path}:phone`, shotPhone, "image/jpeg");
+        if (first) reveals += await probe("header-phone");
         await page.setViewportSize({ width: 1440, height: 900 });
         await page.waitForTimeout(400);
+        const planted = await page.evaluate(plantReveals).catch(() => 0);
+        if (planted) log(`  kept ${planted} menu${planted === 1 ? "" : "s"} and drop-down${planted === 1 ? "" : "s"} that open on hover or click`);
         const data = await page.evaluate(extract);
         if (data.notFound && path !== "/") {
           log("  skipped (it's a \"page not found\" screen)");
