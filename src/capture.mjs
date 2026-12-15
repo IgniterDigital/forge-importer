@@ -12,7 +12,7 @@ import { chromium } from "playwright-core";
 const SKIP_PATH = /\/(admin|login|logout|signin|sign-in|signup|sign-up|auth|account|dashboard|api|cart|checkout|wp-admin|wp-login)(\/|$)/i;
 const SKIP_EXT = /\.(pdf|zip|png|jpe?g|gif|webp|avif|svg|mp4|webm|mp3|docx?|xlsx?|pptx?|xml|txt|json|ics)$/i;
 const ASSET_TYPES = /^(image|font|video|audio)\/|^application\/(font|x-font|vnd\.ms-fontobject|octet-stream)/;
-const MAX_ASSET = 15 * 1024 * 1024;
+const MAX_ASSET = 100 * 1024 * 1024; // Forge media takes files up to 100 MB
 
 /** Runs in the page: tidy the DOM, split it into regions and sections, gather the CSS rules used. */
 function extract() {
