@@ -1,0 +1,15 @@
+{
+  "name": "forge-importer",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Builds a website from a GitHub repo, opens every page in a headless browser and hands Forge an exact snapshot to import.",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "capture": "node src/cli.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "1.49.1"
+  }
+}
