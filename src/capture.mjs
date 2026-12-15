@@ -48,6 +48,13 @@ function extract() {
     if (img.complete && img.naturalWidth === 0 && img.getAttribute("src") && img.getBoundingClientRect().width > 0)
       note("missing-image", `A picture didn't load on the original site (${img.alt || img.currentSrc || img.src}). Add it in the editor.`);
 
+  // Video settings a site sets from code (React sets "muted" that way) are written onto the tag,
+  // or a copied background video would never start: browsers only autoplay muted videos.
+  for (const v of document.querySelectorAll("video")) {
+    for (const [prop, attr] of [["muted", "muted"], ["autoplay", "autoplay"], ["loop", "loop"], ["playsInline", "playsinline"], ["controls", "controls"]])
+      if (v[prop]) v.setAttribute(attr, "");
+  }
+
   // ---- Tidy: nothing that runs code; absolute media URLs; site links as paths.
   const doomed = document.querySelectorAll("script, noscript, template, link[rel=preload], link[rel=modulepreload], [data-imp-popup]");
   doomed.forEach((n) => n.remove());
