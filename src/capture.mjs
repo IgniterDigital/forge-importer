@@ -120,6 +120,19 @@ function extract() {
   // Some builders (Lindo) put the site's header and footer inside <main>: take them from there.
   if (!header && main)
     header = all("header, [role=banner]").find((el) => !inPart(el) && top(el) < 200 && el.getBoundingClientRect().height < 400) ?? null;
+  // The site's menu bar further down the page (some home pages open with a big intro above it): the
+  // builder's own site-wide header (Lindo marks it "_global_header"), or a header that sticks to
+  // the top as the page scrolls. Taken as the site's header, so it isn't copied as page content
+  // with Forge's own header added on top.
+  if (!header)
+    header =
+      all('[lindo-section^="_global_header"]')[0] ??
+      all("header, [role=banner]").find((el) => {
+        if (inPart(el) || el.getBoundingClientRect().height >= 400) return false;
+        const pos = getComputedStyle(el).position;
+        return pos === "sticky" || pos === "fixed";
+      }) ??
+      null;
   let footers = all("footer, [role=contentinfo]").filter(outside);
   if (!footers.length && main) {
     const end = document.documentElement.scrollHeight;
