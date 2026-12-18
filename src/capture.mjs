@@ -175,9 +175,30 @@ function extract() {
     const s = shell(header);
     return { ...p, html: s.open + above.join("") + header.outerHTML + s.close };
   };
+  // Buttons that float over every page (a round logo link, a chat or call button) sit outside the
+  // header, footer and content. They go with the footer, so they come back on every page.
+  const inPieces = (el) => [header, footer, ...sections].some((p) => p && (p.contains(el) || el.contains(p)));
+  const floats = all("body *").filter((el) => {
+    if (inPieces(el) || !visible(el) || ["SCRIPT", "STYLE", "LINK", "IFRAME"].includes(el.tagName)) return false;
+    if (el.closest("[role=dialog], dialog, [aria-modal=true], [data-sonner-toaster]")) return false;
+    const cs = getComputedStyle(el);
+    if (cs.position !== "fixed") return false;
+    const r = el.getBoundingClientRect();
+    // Small, and not a full-width bar or a cover over the page.
+    return r.width > 0 && r.height > 0 && r.width <= 320 && r.height <= 320;
+  });
+  // Only the outermost of nested floating parts.
+  const floating = floats.filter((el) => !floats.some((o) => o !== el && o.contains(el)));
+  floating.forEach((el) => el.setAttribute("data-imp", "floating"));
+  const footerPiece = () => {
+    const p = piece(footer, "footer");
+    if (!floating.length) return p;
+    const s = shell(footer);
+    return { ...p, html: s.open + footer.outerHTML + floating.map((el) => el.outerHTML).join("") + s.close };
+  };
   const out = {
     header: header ? headerPiece() : null,
-    footer: footer ? piece(footer, "footer") : null,
+    footer: footer ? footerPiece() : null,
     sections: sections.map((s, i) => piece(s, `s${i}`)),
   };
   // Fixed/sticky headers.
