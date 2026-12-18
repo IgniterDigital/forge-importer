@@ -48,6 +48,9 @@ export async function runImport(job, { repo, token, ref, url, maxPages, dir, chr
       step("Copying every page");
       const snap = await captureSite({ origin, outDir: dir, maxPages, log, chromePath });
       if (!snap.pages.length) throw new Error(`No pages could be opened on ${origin}`);
+      // A site Forge already publishes: copying it would copy Forge's own markup.
+      if (snap.pages.some((p) => /data-forge-(main|section|region)=/.test(JSON.stringify(p.regions))))
+        throw new Error(`${origin} is already a Forge site, so there's no original to copy from there`);
       snap.repo = undefined;
       snap.framework = "website";
       snap.notes = [`Copied from ${origin}`];
