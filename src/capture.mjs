@@ -591,7 +591,9 @@ function cssText(list) {
  * Copy the site at `origin`. Returns the snapshot Forge imports; pictures, fonts and screenshots
  * are written to `outDir/assets`.
  */
-export async function captureSite({ origin, outDir, maxPages = 30, log = () => {}, chromePath }) {
+export async function captureSite({ origin, outDir, maxPages = 30, log = () => {}, chromePath, skip = [] }) {
+  // Parts of the site Forge brings in another way (a blog's posts go into Forge's blog).
+  const skipped = (p) => skip.some((s) => p === s || p.startsWith(`${s}/`));
   const assetsDir = join(outDir, "assets");
   mkdirSync(assetsDir, { recursive: true });
   const browser = await chromium.launch({ executablePath: chromePath, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
@@ -623,7 +625,7 @@ export async function captureSite({ origin, outDir, maxPages = 30, log = () => {
       if (sm.ok())
         for (const m of (await sm.text()).matchAll(/<loc>\s*([^<]+?)\s*<\/loc>/g)) {
           const p = normalPath(new URL(m[1]).pathname);
-          if (p && !seen.has(p) && !SKIP_PATH.test(p) && !SKIP_EXT.test(p)) {
+          if (p && !seen.has(p) && !SKIP_PATH.test(p) && !SKIP_EXT.test(p) && !skipped(p)) {
             seen.add(p);
             queue.push(p);
           }
@@ -683,7 +685,7 @@ export async function captureSite({ origin, outDir, maxPages = 30, log = () => {
         data.external.forEach((h) => external.add(h));
         for (const l of data.links) {
           const p = normalPath(l);
-          if (p && !seen.has(p) && !SKIP_PATH.test(p) && !SKIP_EXT.test(p)) {
+          if (p && !seen.has(p) && !SKIP_PATH.test(p) && !SKIP_EXT.test(p) && !skipped(p)) {
             seen.add(p);
             queue.push(p);
           }

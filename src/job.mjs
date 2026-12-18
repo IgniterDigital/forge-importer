@@ -20,7 +20,7 @@ const freePort = () =>
  * `job` is updated as it goes (step, log) so Forge can show progress. The snapshot lands in
  * `dir/snapshot.json`, files in `dir/assets`.
  */
-export async function runImport(job, { repo, token, ref, url, maxPages, dir, chromePath, localPath }) {
+export async function runImport(job, { repo, token, ref, url, skip, maxPages, dir, chromePath, localPath }) {
   const log = (line) => {
     job.log.push(line);
     if (job.log.length > 400) job.log.splice(0, job.log.length - 400);
@@ -46,7 +46,7 @@ export async function runImport(job, { repo, token, ref, url, maxPages, dir, chr
       if (res?.body) await res.body.cancel().catch(() => {});
       log(`Copying ${origin}`);
       step("Copying every page");
-      const snap = await captureSite({ origin, outDir: dir, maxPages, log, chromePath });
+      const snap = await captureSite({ origin, outDir: dir, maxPages, log, chromePath, skip: skip ?? [] });
       if (!snap.pages.length) throw new Error(`No pages could be opened on ${origin}`);
       // A site Forge already publishes: copying it would copy Forge's own markup.
       if (snap.pages.some((p) => /data-forge-(main|section|region)=/.test(JSON.stringify(p.regions))))

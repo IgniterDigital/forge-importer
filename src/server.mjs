@@ -2,7 +2,7 @@
  * The importer's web service, called only by Forge (every request carries IMPORTER_SECRET).
  *
  *   POST /jobs                {repo, token, ref?, maxPages?} → {id}   copy a repo (built here)
- *   POST /jobs                {url, maxPages?} → {id}                  copy a live website as it is
+ *   POST /jobs                {url, maxPages?, skip?} → {id}           copy a live website as it is
  *   GET  /jobs/:id            progress: {status, step, log, error, framework, pages, files}
  *   GET  /jobs/:id/snapshot   the copied site (JSON)
  *   GET  /jobs/:id/files/:f   one copied picture, font, video or screenshot
@@ -101,7 +101,12 @@ createServer(async (req, res) => {
       const id = randomUUID();
       const job = { id, url: site, status: "waiting", step: "Waiting its turn", log: [], createdAt: Date.now() };
       jobs.set(id, job);
-      queue.push({ job, input: { url: site, maxPages } });
+      // Paths to leave out, like "/blog" when its posts go into Forge's blog instead.
+      const skip = (Array.isArray(body.skip) ? body.skip : [])
+        .filter((x) => typeof x === "string" && /^\/[\w\-/]{1,80}$/.test(x))
+        .map((x) => x.replace(/\/+$/, ""))
+        .slice(0, 10);
+      queue.push({ job, input: { url: site, maxPages, skip } });
       void next();
       return send(res, 202, { id });
     }
