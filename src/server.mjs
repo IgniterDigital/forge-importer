@@ -6,6 +6,8 @@
  *   GET  /jobs/:id            progress: {status, step, log, error, framework, pages, files}
  *   GET  /jobs/:id/snapshot   the copied site (JSON)
  *   GET  /jobs/:id/files/:f   one copied picture, font, video or screenshot
+ *   POST /render              {html | url, widths?, inspect?} → screenshots and what's on the page
+ *                             (Ask Forge's eyes; see render.mjs). Runs alongside imports.
  *   GET  /health              ok
  *
  * One import runs at a time; others wait their turn. Finished imports are deleted after 24 hours.
@@ -16,6 +18,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { runImport } from "./job.mjs";
+import { renderPage } from "./render.mjs";
 import { publicSite } from "./site-address.mjs";
 
 
@@ -66,12 +69,15 @@ const send = (res, code, body) => {
   res.writeHead(code, { "content-type": "application/json" });
   res.end(JSON.stringify(body));
 };
-const readBody = (req) =>
+const readBody = (req, max = 100_000) =>
   new Promise((ok, fail) => {
     let s = "";
     req.on("data", (c) => {
       s += c;
-      if (s.length > 100_000) req.destroy();
+      if (s.length > max) {
+        fail(new Error("Too big"));
+        req.destroy();
+      }
     });
     req.on("end", () => {
       try {
@@ -86,6 +92,21 @@ createServer(async (req, res) => {
   const url = new URL(req.url, "http://x");
   if (url.pathname === "/health") return send(res, 200, { ok: true, running: busy, waiting: queue.length });
   if (!authorized(req)) return send(res, 401, { error: "Not allowed" });
+
+  if (req.method === "POST" && url.pathname === "/render") {
+    let body;
+    try {
+      body = await readBody(req, 4_000_000);
+    } catch {
+      return send(res, 400, { error: "Bad request" });
+    }
+    try {
+      const out = await renderPage({ ...body, chromePath: process.env.CHROME_PATH });
+      return send(res, 200, out);
+    } catch (e) {
+      return send(res, 422, { error: String(e?.message ?? e).slice(0, 300) });
+    }
+  }
 
   if (req.method === "POST" && url.pathname === "/jobs") {
     let body;
