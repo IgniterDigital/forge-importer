@@ -3,6 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { captureSite } from "./capture.mjs";
+import { publicSite } from "./site-address.mjs";
 import { cloneRepo, detect, installAndBuild, serve } from "./build.mjs";
 
 const freePort = () =>
@@ -19,7 +20,7 @@ const freePort = () =>
  * `job` is updated as it goes (step, log) so Forge can show progress. The snapshot lands in
  * `dir/snapshot.json`, files in `dir/assets`.
  */
-export async function runImport(job, { repo, token, ref, maxPages, dir, chromePath, localPath }) {
+export async function runImport(job, { repo, token, ref, url, maxPages, dir, chromePath, localPath }) {
   const log = (line) => {
     job.log.push(line);
     if (job.log.length > 400) job.log.splice(0, job.log.length - 400);
@@ -29,6 +30,40 @@ export async function runImport(job, { repo, token, ref, maxPages, dir, chromePa
     log(`— ${s}`);
   };
   mkdirSync(dir, { recursive: true });
+  // A live website: nothing to build, its pages are copied straight from where they're hosted.
+  if (url) {
+    try {
+      step("Opening the website");
+      // Where it really lives (acme.com may send visitors to www.acme.com), so its links match.
+      const res = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(20_000) }).catch(() => null);
+      // IMPORTER_ALLOW_LOCAL is only for trying the importer on a local copy, never set in hosting.
+      const origin = res?.url
+        ? process.env.IMPORTER_ALLOW_LOCAL === "1"
+          ? new URL(res.url).origin
+          : await publicSite(res.url)
+        : url;
+      if (!origin) throw new Error("The website sent Forge to an address it can't open");
+      if (res?.body) await res.body.cancel().catch(() => {});
+      log(`Copying ${origin}`);
+      step("Copying every page");
+      const snap = await captureSite({ origin, outDir: dir, maxPages, log, chromePath });
+      if (!snap.pages.length) throw new Error(`No pages could be opened on ${origin}`);
+      snap.repo = undefined;
+      snap.framework = "website";
+      snap.notes = [`Copied from ${origin}`];
+      writeFileSync(join(dir, "snapshot.json"), JSON.stringify(snap));
+      job.framework = "website";
+      job.pages = snap.pages.length;
+      job.files = Object.keys(snap.assets).length;
+      step("Done");
+      job.status = "done";
+    } catch (e) {
+      job.status = "failed";
+      job.error = e.message;
+      log(`Failed: ${e.message}`);
+    }
+    return;
+  }
   const src = localPath ?? join(dir, "repo");
   let server;
   try {

@@ -1,7 +1,8 @@
 /**
  * The importer's web service, called only by Forge (every request carries IMPORTER_SECRET).
  *
- *   POST /jobs                {repo, token, ref?, maxPages?} → {id}
+ *   POST /jobs                {repo, token, ref?, maxPages?} → {id}   copy a repo (built here)
+ *   POST /jobs                {url, maxPages?} → {id}                  copy a live website as it is
  *   GET  /jobs/:id            progress: {status, step, log, error, framework, pages, files}
  *   GET  /jobs/:id/snapshot   the copied site (JSON)
  *   GET  /jobs/:id/files/:f   one copied picture, font, video or screenshot
@@ -15,6 +16,9 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { runImport } from "./job.mjs";
+import { publicSite } from "./site-address.mjs";
+
+
 
 const SECRET = process.env.IMPORTER_SECRET ?? "";
 const PORT = Number(process.env.PORT ?? 8080);
@@ -89,6 +93,17 @@ createServer(async (req, res) => {
       body = await readBody(req);
     } catch {
       return send(res, 400, { error: "Bad request" });
+    }
+    const maxPages = Math.min(Math.max(Number(body.maxPages) || 30, 1), 60);
+    if (typeof body.url === "string") {
+      const site = await publicSite(body.url);
+      if (!site) return send(res, 400, { error: "That isn't a public website address" });
+      const id = randomUUID();
+      const job = { id, url: site, status: "waiting", step: "Waiting its turn", log: [], createdAt: Date.now() };
+      jobs.set(id, job);
+      queue.push({ job, input: { url: site, maxPages } });
+      void next();
+      return send(res, 202, { id });
     }
     if (typeof body.repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(body.repo)) return send(res, 400, { error: "repo must be owner/name" });
     const id = randomUUID();

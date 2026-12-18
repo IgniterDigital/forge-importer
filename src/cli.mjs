@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Try an import from the command line: node src/cli.mjs <owner/repo | ./folder> <outDir> [maxPages] */
+/** Try an import from the command line: node src/cli.mjs <owner/repo | ./folder | https://site> <outDir> [maxPages] */
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { runImport } from "./job.mjs";
@@ -9,10 +9,12 @@ if (!target) {
   console.error("Usage: node src/cli.mjs <owner/repo | ./folder> <outDir> [maxPages]");
   process.exit(1);
 }
-const local = existsSync(target) ? resolve(target) : undefined;
+const url = /^https?:\/\//.test(target) ? target : undefined;
+const local = !url && existsSync(target) ? resolve(target) : undefined;
 const job = { status: "running", step: "", log: new Proxy([], { set(t, k, v) { if (k !== "length") console.log(v); t[k] = v; return true; } }) };
 await runImport(job, {
-  repo: local ? undefined : target,
+  repo: local || url ? undefined : target,
+  url,
   token: process.env.GITHUB_TOKEN,
   localPath: local,
   maxPages: Number(max),
