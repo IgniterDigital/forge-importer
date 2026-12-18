@@ -99,8 +99,17 @@ function extract() {
   const all = (sel) => [...document.querySelectorAll(sel)].filter(visible);
   const main = all("main, [role=main]")[0] ?? null;
   const outside = (el) => !main || !main.contains(el);
-  const header = all("header, [role=banner], body > nav, #root > nav, #root > div > nav").find((el) => outside(el) && top(el) < 200) ?? null;
-  const footers = all("footer, [role=contentinfo]").filter(outside);
+  // A header or footer inside a part of the page (an article's own <header>) isn't the site's.
+  const inPart = (el) => !!el.parentElement?.closest("article, section, aside, [role=dialog], dialog");
+  let header = all("header, [role=banner], body > nav, #root > nav, #root > div > nav").find((el) => outside(el) && top(el) < 200) ?? null;
+  // Some builders (Lindo) put the site's header and footer inside <main>: take them from there.
+  if (!header && main)
+    header = all("header, [role=banner]").find((el) => !inPart(el) && top(el) < 200 && el.getBoundingClientRect().height < 400) ?? null;
+  let footers = all("footer, [role=contentinfo]").filter(outside);
+  if (!footers.length && main) {
+    const end = document.documentElement.scrollHeight;
+    footers = all("footer, [role=contentinfo]").filter((el) => !inPart(el) && top(el) + el.getBoundingClientRect().height > end - 600);
+  }
   const footer = footers[footers.length - 1] ?? null;
 
   // Content container: <main>, or the deepest single wrapper that holds the content.
