@@ -97,6 +97,21 @@ function extract() {
   };
   const top = (el) => el.getBoundingClientRect().top + scrollY;
   const all = (sel) => [...document.querySelectorAll(sel)].filter(visible);
+  // A pop-up left open (a video lightbox opened while the page was explored, a menu backdrop):
+  // a screen-covering layer above the page. It's kept, closed, so the copy isn't covered by it.
+  for (const el of document.querySelectorAll("body *")) {
+    if (!visible(el)) continue;
+    const cs = getComputedStyle(el);
+    if (cs.position !== "fixed") continue;
+    const r = el.getBoundingClientRect();
+    const covers = r.width >= innerWidth * 0.7 && r.height >= innerHeight * 0.7;
+    const dialog = el.matches("[role=dialog], dialog, [aria-modal=true]");
+    const above = (parseInt(cs.zIndex, 10) || 0) > 0;
+    if ((covers && (above || dialog)) || (dialog && r.width >= innerWidth * 0.5)) {
+      el.style.setProperty("display", "none");
+      el.setAttribute("data-imp-closed", "");
+    }
+  }
   const main = all("main, [role=main]")[0] ?? null;
   const outside = (el) => !main || !main.contains(el);
   // A header or footer inside a part of the page (an article's own <header>) isn't the site's.
