@@ -20,6 +20,16 @@ import { publicSite } from "./site-address.mjs";
 
 const MAX_SHOT_HEIGHT = 2600;
 let browser = null;
+// The page's own requests may only reach public addresses (never Railway's private network).
+const hostOk = new Map();
+async function publicHost(u) {
+  const key = `${u.protocol}//${u.host}`;
+  if (!hostOk.has(key)) {
+    hostOk.set(key, publicSite(key).then((x) => !!x).catch(() => false));
+    if (hostOk.size > 500) hostOk.delete(hostOk.keys().next().value);
+  }
+  return hostOk.get(key);
+}
 let running = 0;
 const waiting = [];
 
@@ -192,6 +202,12 @@ export async function renderPage(input) {
       });
       const errors = [];
       try {
+        await ctx.route("**/*", async (route) => {
+          const u = new URL(route.request().url());
+          if (u.protocol === "data:" || u.protocol === "blob:") return route.continue();
+          if ((u.protocol === "https:" || u.protocol === "http:") && (await publicHost(u))) return route.continue();
+          return route.abort();
+        });
         const page = await ctx.newPage();
         page.on("pageerror", (e) => errors.length < 6 && errors.push(String(e.message).slice(0, 200)));
         page.on("console", (m) => m.type() === "error" && errors.length < 6 && errors.push(m.text().slice(0, 200)));
