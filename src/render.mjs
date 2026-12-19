@@ -173,7 +173,10 @@ function pageInfoInPage() {
 }
 
 /**
- * @param {{ html?: string, url?: string, widths?: number[], inspect?: { points?: {x:number,y:number,width?:number}[], selectors?: string[] }, chromePath?: string }} input
+ * still: a preview picture instead (site cards): just the top `height` pixels at half size, with no
+ * scrolling through the page and nothing inspected.
+ *
+ * @param {{ html?: string, url?: string, widths?: number[], inspect?: { points?: {x:number,y:number,width?:number}[], selectors?: string[] }, still?: { height?: number }, chromePath?: string }} input
  */
 export async function renderPage(input) {
   let target = null;
@@ -184,8 +187,9 @@ export async function renderPage(input) {
   const widths = (Array.isArray(input.widths) && input.widths.length ? input.widths : [1280, 390])
     .map((w) => Math.min(Math.max(Math.round(Number(w)) || 1280, 320), 1920))
     .slice(0, 2);
-  const points = (input.inspect?.points ?? []).slice(0, 8);
-  const selectors = (input.inspect?.selectors ?? [])
+  const still = input.still ? Math.min(Math.max(Math.round(Number(input.still.height)) || 800, 300), 1600) : 0;
+  const points = still ? [] : (input.inspect?.points ?? []).slice(0, 8);
+  const selectors = (still ? [] : input.inspect?.selectors ?? [])
     .filter((s) => typeof s === "string" && s.length < 200)
     .slice(0, 6);
 
@@ -196,8 +200,8 @@ export async function renderPage(input) {
   try {
     for (const width of widths) {
       const ctx = await b.newContext({
-        viewport: { width, height: 900 },
-        deviceScaleFactor: 1,
+        viewport: { width, height: still || 900 },
+        deviceScaleFactor: still ? 0.5 : 1,
         reducedMotion: "reduce",
       });
       const errors = [];
@@ -215,7 +219,7 @@ export async function renderPage(input) {
         else await page.setContent(input.html, { waitUntil: "load", timeout: 30_000 });
         // Let scripts, fonts and reveal effects settle; then show everything that reveals on scroll.
         await page.evaluate(() => document.fonts?.ready).catch(() => {});
-        await page.evaluate(async () => {
+        if (!still) await page.evaluate(async () => {
           for (let y = 0; y < document.documentElement.scrollHeight; y += 700) {
             scrollTo(0, y);
             await new Promise((r) => setTimeout(r, 60));
@@ -257,10 +261,10 @@ export async function renderPage(input) {
               .catch((e) => ({ error: String(e.message).slice(0, 160) })),
           });
         }
-        const height = Math.min(info.height, MAX_SHOT_HEIGHT);
+        const height = still || Math.min(info.height, MAX_SHOT_HEIGHT);
         const jpeg = await page.screenshot({
           type: "jpeg",
-          quality: 55,
+          quality: still ? 72 : 55,
           clip: { x: 0, y: 0, width, height },
           fullPage: true,
         });
