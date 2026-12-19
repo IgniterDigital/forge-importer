@@ -104,7 +104,12 @@ function extract() {
     const cs = getComputedStyle(el);
     if (cs.position !== "fixed") continue;
     const r = el.getBoundingClientRect();
-    const covers = r.width >= innerWidth * 0.7 && r.height >= innerHeight * 0.7;
+    // Replayed pop-ups (see probeReveals) stay as they are: Forge opens and closes them.
+    if (el.closest("[data-forge-panel]")) continue;
+    // Pinned to every edge (inset: 0) is a full-screen layer, even when a moved or animated parent
+    // keeps it from covering the screen while the page is copied.
+    const pinned = cs.top === "0px" && cs.left === "0px" && cs.right === "0px" && cs.bottom === "0px";
+    const covers = pinned || (r.width >= innerWidth * 0.7 && r.height >= innerHeight * 0.7);
     const dialog = el.matches("[role=dialog], dialog, [aria-modal=true]");
     const above = (parseInt(cs.zIndex, 10) || 0) > 0;
     if ((covers && (above || dialog)) || (dialog && r.width >= innerWidth * 0.5)) {
@@ -145,7 +150,8 @@ function extract() {
   if (!container) {
     container = document.body;
     for (;;) {
-      const kids = [...container.children].filter((k) => visible(k) && k !== header && k !== footer && !k.contains(header) && !k.contains(footer));
+      // Fixed layers (a promo bar, a chat button) float over the page: they're not its content.
+      const kids = [...container.children].filter((k) => visible(k) && k !== header && k !== footer && !k.contains(header) && !k.contains(footer) && getComputedStyle(k).position !== "fixed");
       const holders = [...container.children].filter((k) => visible(k) && (k.contains(header) || k.contains(footer)));
       if (kids.length === 1 && !holders.length) container = kids[0];
       else if (!kids.length && holders.length === 1) container = holders[0];
@@ -153,7 +159,7 @@ function extract() {
     }
   }
   // Within the container, step into lone wrappers so each real section stands alone.
-  const sectionKids = (el) => [...el.children].filter((k) => visible(k) && k !== header && k !== footer && !k.contains(header) && !k.contains(footer) && !["STYLE", "LINK"].includes(k.tagName));
+  const sectionKids = (el) => [...el.children].filter((k) => visible(k) && k !== header && k !== footer && !k.contains(header) && !k.contains(footer) && !["STYLE", "LINK"].includes(k.tagName) && getComputedStyle(k).position !== "fixed");
   let kids = sectionKids(container);
   while (kids.length === 1 && kids[0].children.length > 1 && sectionKids(kids[0]).length > 1) {
     container = kids[0];
@@ -212,8 +218,11 @@ function extract() {
     const cs = getComputedStyle(el);
     if (cs.position !== "fixed") return false;
     const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    // A bar along the bottom of the screen (a promo or "book now" bar).
+    if (r.height <= 200 && r.bottom >= innerHeight - 8 && r.width >= innerWidth * 0.6) return true;
     // Small, and not a full-width bar or a cover over the page.
-    return r.width > 0 && r.height > 0 && r.width <= 320 && r.height <= 320;
+    return r.width <= 320 && r.height <= 320;
   });
   // Only the outermost of nested floating parts.
   const floating = floats.filter((el) => !floats.some((o) => o !== el && o.contains(el)));
@@ -363,6 +372,15 @@ async function closePopups(page) {
         if (!label || label.length > 40 || !want.test(label) || !visible(el)) continue;
         const box = floating(el);
         if (!box || (header && header.contains(el))) continue;
+        // "Close" or "×" only closes a real pop-up (a dialog, something covering a good part of
+        // the screen, or a cookie or sign-up box). A site's own promo bar is part of the site.
+        if (want === choices[2]) {
+          const r = box.getBoundingClientRect();
+          const big = r.width * r.height >= innerWidth * innerHeight * 0.25;
+          const dialogish = box.matches("[role=dialog], dialog, [aria-modal=true]");
+          const asks = /cookie|consent|privacy|newsletter|subscribe|sign ?up|e-?mail|discount|% off|coupon/i.test(box.innerText || "");
+          if (!big && !dialogish && !asks) continue;
+        }
         el.click();
         out.push(label);
         break;
@@ -443,8 +461,14 @@ async function probeReveals(where) {
   };
   const header = document.querySelector("header, [role=banner]") ?? document.querySelector("nav");
   const footer = document.querySelector("footer, [role=contentinfo]");
+  // A full-screen layer: a dialog, or something fixed to every edge of the screen.
+  const isPopup = (t) => {
+    if (t.matches("[role=dialog], dialog, [aria-modal=true]")) return true;
+    const cs = getComputedStyle(t);
+    return cs.position === "fixed" && cs.top === "0px" && cs.left === "0px" && cs.right === "0px" && cs.bottom === "0px";
+  };
   const marked = (el) => el.hasAttribute("data-forge-toggle") || el.closest("[data-forge-hover]") || el.closest("[data-forge-panel]");
-  const DENY = /\b(next|prev|previous|submit|send|search|play|pause|subscribe|sign|log ?in|add to|buy|share|copy|accept|reject|close)\b/i;
+  const DENY = /\b(next|prev|previous|submit|send|search|play|pause|subscribe|sign|log ?in|add to|buy|share|copy|accept|reject|close|dismiss|hide)\b/i;
   const clickable = (root) =>
     [...root.querySelectorAll("button, [role=button], [aria-expanded], [aria-haspopup]")].filter(
       (el) =>
@@ -498,6 +522,17 @@ async function probeReveals(where) {
       await wait(300);
     }
     const reopened = tops(stop(), el);
+    // A pop-up the button opened (a video lightbox) that the site's own code won't close here:
+    // kept where it is, marked so Forge opens it from the button and closes it again.
+    const popups = kind === "click" ? opened.filter((t) => t.isConnected && isPopup(t)) : [];
+    if (popups.length) {
+      for (const t of popups) {
+        t.setAttribute("data-forge-panel", id);
+        t.setAttribute("data-forge-modal", "");
+      }
+      addTo(el, "data-forge-toggle", id);
+      return true;
+    }
     if (opened.some((t) => t.isConnected) || reopened.length) {
       // It didn't close like a menu does (a slider, a tab, a pop-up): not ours to replay.
       dropFrom("data-forge-hover", id);
