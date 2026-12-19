@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
+import { measureSections } from "./measure.mjs";
 
 const SKIP_PATH = /\/(admin|login|logout|signin|sign-in|signup|sign-up|auth|account|dashboard|api|cart|checkout|wp-admin|wp-login)(\/|$)/i;
 const SKIP_EXT = /\.(pdf|zip|png|jpe?g|gif|webp|avif|svg|mp4|webm|mp3|docx?|xlsx?|pptx?|xml|txt|json|ics)$/i;
@@ -744,6 +745,9 @@ export async function captureSite({ origin, outDir, maxPages = 30, log = () => {
           log("  skipped (it's a \"page not found\" screen)");
           continue;
         }
+        // What the browser drew, per section and screen size, for Forge's "convert to blocks".
+        const measured = await measureSections(page, data.regions).catch(() => 0);
+        if (measured) log(`  measured ${measured} of ${data.regions.sections.length} section${data.regions.sections.length === 1 ? "" : "s"}`);
         css = mergeRules(css, data.css.flatMap((s) => s.rules));
         data.external.forEach((h) => external.add(h));
         for (const l of data.links) {
