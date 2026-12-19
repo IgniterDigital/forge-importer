@@ -8,6 +8,9 @@ turns into editable pages.
   Repo code runs with a bare environment: none of this service's secrets reach it.
 - `src/capture.mjs` copies every page: markup split into header, sections and footer, the CSS the
   pages use (with media queries, so the copy stays responsive), pictures, fonts and screenshots.
+- `src/measure.mjs` measures each section as the browser drew it (structure, sizes, colors and type
+  styles at computer, tablet and phone width), saved as `measure` on the section in the snapshot.
+  Forge uses it to rebuild a copied section from its own blocks with the same look.
 - `src/server.mjs` is the web service Forge calls. One import at a time; results kept 24 hours.
 
 ## Running on Railway
