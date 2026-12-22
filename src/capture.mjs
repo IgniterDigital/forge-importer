@@ -148,6 +148,16 @@ function extract() {
 
   // Content container: <main>, or the deepest single wrapper that holds the content.
   let container = main;
+  // A <main> whose only content is a wrapper holding the site's header and footer too (a React
+  // app's page shell): the page's sections are inside that wrapper, beside them.
+  if (container) {
+    for (;;) {
+      const shown = [...container.children].filter((k) => visible(k) && !["STYLE", "LINK", "SCRIPT"].includes(k.tagName) && getComputedStyle(k).position !== "fixed");
+      const holders = shown.filter((k) => k !== header && k !== footer && (k.contains(header) || k.contains(footer)));
+      if (holders.length === 1 && shown.every((k) => k === holders[0] || k === header || k === footer)) container = holders[0];
+      else break;
+    }
+  }
   if (!container) {
     container = document.body;
     for (;;) {

@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-/** Try an import from the command line: node src/cli.mjs <owner/repo | ./folder | https://site> <outDir> [maxPages] */
+/** Try an import from the command line: node src/cli.mjs <owner/repo | ./folder | https://site> <outDir> [maxPages] [skip,paths] */
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { runImport } from "./job.mjs";
 
-const [target, out = "./out", max = "30"] = process.argv.slice(2);
+const [target, out = "./out", max = "30", skip = ""] = process.argv.slice(2);
 if (!target) {
   console.error("Usage: node src/cli.mjs <owner/repo | ./folder> <outDir> [maxPages]");
   process.exit(1);
@@ -18,6 +18,7 @@ await runImport(job, {
   token: process.env.GITHUB_TOKEN,
   localPath: local,
   maxPages: Number(max),
+  skip: skip.split(",").filter(Boolean),
   dir: resolve(out),
   chromePath: process.env.CHROME_PATH,
 });

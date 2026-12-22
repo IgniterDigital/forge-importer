@@ -17,6 +17,23 @@ const freePort = () =>
   });
 
 /**
+ * The snapshot Forge reads, without each section's measurements. Forge doesn't use them (it
+ * measures in the editor), and they are most of a snapshot's size: with them a copy of a hundred
+ * pages is too large for Forge to load. They are kept beside it in `measurements.json`.
+ */
+function writeSnapshot(dir, snap) {
+  const measurements = {};
+  for (const p of snap.pages)
+    for (const s of p.regions?.sections ?? []) {
+      if (s.measure === undefined) continue;
+      (measurements[p.path] ??= {})[s.name] = s.measure;
+      delete s.measure;
+    }
+  writeFileSync(join(dir, "measurements.json"), JSON.stringify(measurements));
+  writeFileSync(join(dir, "snapshot.json"), JSON.stringify(snap));
+}
+
+/**
  * `job` is updated as it goes (step, log) so Forge can show progress. The snapshot lands in
  * `dir/snapshot.json`, files in `dir/assets`.
  */
@@ -54,7 +71,7 @@ export async function runImport(job, { repo, token, ref, url, skip, maxPages, di
       snap.repo = undefined;
       snap.framework = "website";
       snap.notes = [`Copied from ${origin}`];
-      writeFileSync(join(dir, "snapshot.json"), JSON.stringify(snap));
+      writeSnapshot(dir, snap);
       job.framework = "website";
       job.pages = snap.pages.length;
       job.files = Object.keys(snap.assets).length;
@@ -81,11 +98,11 @@ export async function runImport(job, { repo, token, ref, url, skip, maxPages, di
     step("Starting the site");
     server = await serve(src, info, await freePort(), log);
     step("Copying every page");
-    const snap = await captureSite({ origin: server.origin, outDir: dir, maxPages, log, chromePath });
+    const snap = await captureSite({ origin: server.origin, outDir: dir, maxPages, log, chromePath, skip: skip ?? [] });
     snap.repo = repo ?? localPath;
     snap.framework = info.framework;
     snap.notes = [...notes, `Started with ${server.how}`];
-    writeFileSync(join(dir, "snapshot.json"), JSON.stringify(snap));
+    writeSnapshot(dir, snap);
     job.pages = snap.pages.length;
     job.files = Object.keys(snap.assets).length;
     step("Done");

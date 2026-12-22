@@ -1,7 +1,7 @@
 /**
  * The importer's web service, called only by Forge (every request carries IMPORTER_SECRET).
  *
- *   POST /jobs                {repo, token, ref?, maxPages?} → {id}   copy a repo (built here)
+ *   POST /jobs                {repo, token, ref?, maxPages?, skip?} → {id}   copy a repo (built here)
  *   POST /jobs                {url, maxPages?, skip?} → {id}           copy a live website as it is
  *   GET  /jobs/:id            progress: {status, step, log, error, framework, pages, files}
  *   GET  /jobs/:id/snapshot   the copied site (JSON)
@@ -33,6 +33,8 @@ if (SECRET.length < 24) {
 }
 
 const jobs = new Map();
+/** The most pages one copy takes (pages left out with `skip` don't count). */
+const MAX_PAGES = 250;
 const queue = [];
 let busy = false;
 
@@ -115,18 +117,18 @@ createServer(async (req, res) => {
     } catch {
       return send(res, 400, { error: "Bad request" });
     }
-    const maxPages = Math.min(Math.max(Number(body.maxPages) || 30, 1), 60);
+    const maxPages = Math.min(Math.max(Number(body.maxPages) || 30, 1), MAX_PAGES);
+    // Paths to leave out, like "/blog" when its posts go into Forge's blog instead.
+    const skip = (Array.isArray(body.skip) ? body.skip : [])
+      .filter((x) => typeof x === "string" && /^\/[\w\-/]{1,80}$/.test(x))
+      .map((x) => x.replace(/\/+$/, ""))
+      .slice(0, 10);
     if (typeof body.url === "string") {
       const site = await publicSite(body.url);
       if (!site) return send(res, 400, { error: "That isn't a public website address" });
       const id = randomUUID();
       const job = { id, url: site, status: "waiting", step: "Waiting its turn", log: [], createdAt: Date.now() };
       jobs.set(id, job);
-      // Paths to leave out, like "/blog" when its posts go into Forge's blog instead.
-      const skip = (Array.isArray(body.skip) ? body.skip : [])
-        .filter((x) => typeof x === "string" && /^\/[\w\-/]{1,80}$/.test(x))
-        .map((x) => x.replace(/\/+$/, ""))
-        .slice(0, 10);
       queue.push({ job, input: { url: site, maxPages, skip } });
       void next();
       return send(res, 202, { id });
@@ -141,7 +143,8 @@ createServer(async (req, res) => {
         repo: body.repo,
         token: typeof body.token === "string" ? body.token : undefined,
         ref: typeof body.ref === "string" && /^[\w./-]{1,100}$/.test(body.ref) ? body.ref : undefined,
-        maxPages: Math.min(Math.max(Number(body.maxPages) || 30, 1), 60),
+        maxPages,
+        skip,
       },
     });
     void next();
