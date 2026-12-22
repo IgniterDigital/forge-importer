@@ -32,8 +32,14 @@ function extract() {
       return u;
     }
   };
+  // A quoted address is read whole, to its own closing quote: an inline SVG picture
+  // (url("data:image/svg+xml,…filter='url(%23noise)'…")) holds quotes and a url() of its own, and
+  // rewriting that inner one broke the picture.
   const fixUrls = (text, base) =>
-    text.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g, (m, q, u) => (u.startsWith("data:") || u.startsWith("#") ? m : `url("${abs(u, base)}")`));
+    text.replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^'")\s]+))\s*\)/g, (m, dq, sq, bare) => {
+      const u = (dq ?? sq ?? bare ?? "").trim();
+      return !u || /^(data:|#|%23)/i.test(u) ? m : `url("${abs(u, base)}")`;
+    });
   const report = [];
   const note = (kind, detail) => report.push({ kind, detail: String(detail).slice(0, 200) });
 
