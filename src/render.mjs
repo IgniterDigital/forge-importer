@@ -17,6 +17,7 @@
  */
 import { chromium } from "playwright-core";
 import { publicSite } from "./site-address.mjs";
+import { videoFrame } from "./video-frame.mjs";
 
 const MAX_SHOT_HEIGHT = 2600;
 let browser = null;
@@ -173,6 +174,50 @@ function pageInfoInPage() {
 }
 
 /**
+ * Runs inside the page: the videos that show in the top `height` pixels, each given a moment to
+ * show a frame. One that does is stopped a little way in, so the picture doesn't catch an opening
+ * fade from black. Those still empty are returned (marked with data-shot-video) to be filled in.
+ */
+async function settleVideosInPage({ height, waitMs }) {
+  const seen = Array.from(document.querySelectorAll("video")).filter((v) => {
+    const cs = getComputedStyle(v);
+    const r = v.getBoundingClientRect();
+    const top = r.top + scrollY;
+    return cs.display !== "none" && cs.visibility !== "hidden" && r.width > 40 && r.height > 40 && top < height && top + r.height > 0;
+  });
+  const till = Date.now() + waitMs;
+  const hasFrame = (v) => v.readyState >= 2 && v.videoWidth > 0;
+  for (const v of seen) {
+    if (v.preload !== "auto") v.preload = "auto";
+    if (v.readyState === 0 && !v.error) try { v.load(); } catch { /* nothing to load */ }
+  }
+  const gaveUp = (v) => !!v.error || v.networkState === 3;
+  while (Date.now() < till && seen.some((v) => !hasFrame(v) && !gaveUp(v))) await new Promise((r) => setTimeout(r, 100));
+  const empty = [];
+  let n = 0;
+  for (const v of seen) {
+    if (hasFrame(v)) {
+      const to = Math.min(1, (Number.isFinite(v.duration) ? v.duration : 0) / 4);
+      if (to > 0 && v.currentTime < to) {
+        v.pause();
+        await new Promise((r) => {
+          const t = setTimeout(r, 1500);
+          v.addEventListener("seeked", () => (clearTimeout(t), r()), { once: true });
+          v.currentTime = to;
+        });
+      }
+      continue;
+    }
+    if (v.poster) continue;
+    const src = v.currentSrc || v.src || v.querySelector("source[src]")?.src || "";
+    if (!src || n >= 2) continue;
+    v.setAttribute("data-shot-video", String(n++));
+    empty.push({ mark: v.getAttribute("data-shot-video"), src });
+  }
+  return empty;
+}
+
+/**
  * still: a preview picture instead (site cards): just the top `height` pixels at half size, with no
  * scrolling through the page and nothing inspected.
  *
@@ -217,6 +262,12 @@ export async function renderPage(input) {
         page.on("console", (m) => m.type() === "error" && errors.length < 6 && errors.push(m.text().slice(0, 200)));
         if (target) await page.goto(target, { waitUntil: "load", timeout: 30_000 });
         else await page.setContent(input.html, { waitUntil: "load", timeout: 30_000 });
+        // "Less motion" keeps the picture steady, but Forge's hero then swaps its video for the
+        // stand-in picture (or nothing). A preview should show what visitors see.
+        if (still)
+          await page
+            .addStyleTag({ content: ".fx-hero-video{display:block!important}.fx-hero-poster{display:none!important}" })
+            .catch(() => {});
         // Let scripts, fonts and reveal effects settle; then show everything that reveals on scroll.
         await page.evaluate(() => document.fonts?.ready).catch(() => {});
         if (!still) await page.evaluate(async () => {
@@ -227,6 +278,31 @@ export async function renderPage(input) {
           scrollTo(0, 0);
         });
         await page.waitForTimeout(500);
+        // Background videos: wait for a frame, and fetch one ourselves for any that stay empty.
+        const shotHeight = still || MAX_SHOT_HEIGHT;
+        const empty = await page
+          .evaluate(settleVideosInPage, { height: shotHeight, waitMs: still ? 5000 : 2500 })
+          .catch(() => []);
+        for (const v of empty) {
+          const frame = await videoFrame(v.src, { width });
+          if (!frame) continue;
+          await page
+            .evaluate(
+              async ({ mark, url }) => {
+                const el = document.querySelector(`video[data-shot-video="${mark}"]`);
+                if (!el) return;
+                await new Promise((r) => {
+                  const i = new Image();
+                  i.onload = i.onerror = r;
+                  i.src = url;
+                });
+                el.poster = url;
+              },
+              { mark: v.mark, url: `data:image/jpeg;base64,${frame.toString("base64")}` },
+            )
+            .catch(() => {});
+        }
+        if (empty.length) await page.waitForTimeout(150);
         const info = await page.evaluate(pageInfoInPage);
         const atPoints = [];
         for (const p of points.filter((p) => !p.width || p.width === width)) {
