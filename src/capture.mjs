@@ -220,11 +220,19 @@ function extract() {
         above.unshift(s.outerHTML);
       }
     }
+  // A second header the theme shows on smaller screens in place of the first (hidden at this
+  // width) is part of the site's header too. Without it a phone gets no header at all.
+  const phoneHeaders = header
+    ? [...document.querySelectorAll("header, [role=banner]")].filter(
+        (el) => el !== header && !header.contains(el) && !el.contains(header) && outside(el) && !inPart(el) && !visible(el) && el.querySelector("a, button") && !el.closest("[data-imp]"),
+      )
+    : [];
+  phoneHeaders.forEach((el) => el.setAttribute("data-imp", "header-phone"));
   const headerPiece = () => {
     const p = piece(header, "header");
-    if (!above.length) return p;
+    if (!above.length && !phoneHeaders.length) return p;
     const s = shell(header);
-    return { ...p, html: s.open + above.join("") + header.outerHTML + s.close };
+    return { ...p, html: s.open + above.join("") + header.outerHTML + phoneHeaders.map((el) => el.outerHTML).join("") + s.close };
   };
   // Buttons that float over every page (a round logo link, a chat or call button) sit outside the
   // header, footer and content. They go with the footer, so they come back on every page.
@@ -477,6 +485,10 @@ async function probeReveals(where) {
     el.dispatchEvent(new MouseEvent(on ? "mouseover" : "mouseout", { bubbles: true, cancelable: true, view: window, relatedTarget: on ? null : document.body }));
   };
   const header = document.querySelector("header, [role=banner]") ?? document.querySelector("nav");
+  // Many themes (most WordPress ones) keep a second header for phones beside the first, and show
+  // one or the other by screen width: the one showing now is the one to open menus in.
+  const headers = [...document.querySelectorAll("header, [role=banner]")].filter((h) => !h.closest("main, article, section, aside") && visible(h));
+  const shownHeaders = headers.length ? headers : header ? [header] : [];
   const footer = document.querySelector("footer, [role=contentinfo]");
   // A full-screen layer: a dialog, or something fixed to every edge of the screen.
   const isPopup = (t) => {
@@ -486,21 +498,31 @@ async function probeReveals(where) {
   };
   const marked = (el) => el.hasAttribute("data-forge-toggle") || el.closest("[data-forge-hover]") || el.closest("[data-forge-panel]");
   const DENY = /\b(next|prev|previous|submit|send|search|play|pause|subscribe|sign|log ?in|add to|buy|share|copy|accept|reject|close|dismiss|hide)\b/i;
-  const clickable = (root) =>
-    [...root.querySelectorAll("button, [role=button], [aria-expanded], [aria-haspopup]")].filter(
+  // A link that goes nowhere (no address, "#", javascript:) is a button drawn as a link: the usual
+  // menu button of a WordPress theme.
+  const noAddress = (a) => /^(#|javascript:.*)?$/i.test((a.getAttribute("href") ?? "").trim());
+  const clickable = (root, links = false) =>
+    [...root.querySelectorAll("button, [role=button], [aria-expanded], [aria-haspopup]" + (links ? ", a" : ""))].filter(
       (el) =>
         visible(el) &&
         !marked(el) &&
-        !el.closest("form, [role=tablist], a[href]") &&
+        (el.tagName !== "A" || (noAddress(el) && !(el.innerText || "").trim())) &&
+        !el.closest("form, [role=tablist]") &&
+        !(el.parentElement?.closest("a[href]")) &&
+        (el.tagName === "A" || !el.closest("a[href]")) &&
         el.getAttribute("type") !== "submit" &&
         !el.disabled &&
         (el.querySelector("svg, img, i") || el.hasAttribute("aria-expanded") || el.hasAttribute("aria-haspopup") || el.hasAttribute("aria-controls")) &&
         !DENY.test((el.innerText || el.getAttribute("aria-label") || "").slice(0, 80)),
     );
 
-  const reveal = async (el, kind, depth) => {
+  // `existing`: also notice something already in the page that the click un-hides (headers only).
+  const reveal = async (el, kind, depth, existing = false) => {
     if (!el.isConnected || marked(el)) return false;
     const before = location.href;
+    // What is in the page but hidden, near the button (its header, or the block around it).
+    const near = el.closest("header, [role=banner], nav, section, footer") ?? el.parentElement;
+    const hiddenBefore = existing && kind === "click" && depth === 0 && near ? [...near.querySelectorAll("nav, ul, div, aside")].filter((x) => !visible(x) && !x.closest("svg, [data-forge-panel]")).slice(0, 400) : [];
     let stop = watch();
     fire(el, kind, true);
     await wait(380);
@@ -509,6 +531,39 @@ async function probeReveals(where) {
       history.back();
       await wait(700);
       return false;
+    }
+    // Nothing new was drawn, but something that was already there and hidden may now show (a
+    // phone menu a theme keeps in the page and slides open).
+    if (!opened.length && kind === "click" && hiddenBefore.length) {
+      await wait(600); // let it finish sliding open
+      const now = hiddenBefore.filter((x) => x.isConnected && visible(x) && !el.contains(x) && !x.contains(el));
+      const shown = now.filter((x) => !now.some((o) => o !== x && o.contains(x)) && x.getBoundingClientRect().height > 20 && (x.innerText || "").trim());
+      if (shown.length && shown.length <= 2) {
+        const id = "r" + ++S.n;
+        const records = shown.map((t, k) => {
+          const key = `${id}.${k}`;
+          addTo(t, "data-forge-after", key);
+          const copy = t.cloneNode(true);
+          copy.removeAttribute("id");
+          copy.removeAttribute("data-forge-after");
+          // As it stands open: the theme's script set these while sliding it open.
+          copy.style.setProperty("display", getComputedStyle(t).display);
+          for (const p of ["height", "overflow", "opacity", "visibility", "padding-top", "padding-bottom", "margin-top", "margin-bottom"]) copy.style.removeProperty(p);
+          copy.setAttribute("data-forge-panel", id);
+          return { key, node: copy };
+        });
+        addTo(el, "data-forge-toggle", id);
+        fire(el, "click", false);
+        await wait(900);
+        if (shown.some((t) => visible(t))) {
+          // It doesn't close again the way a menu does: not ours to replay.
+          dropFrom("data-forge-toggle", id);
+          for (const r of records) dropFrom("data-forge-after", r.key);
+          return false;
+        }
+        S.plant.push(...records);
+        return true;
+      }
     }
     if (!opened.length) {
       // Nothing new was drawn. Put a click back as it was (it may have switched something on).
@@ -571,9 +626,9 @@ async function probeReveals(where) {
       .filter((el) => el && visible(el) && (el.innerText || "").trim() && (el.innerText || "").length < 60)
       .slice(0, 16);
     for (const el of hover) if (await reveal(el, "hover", 0)) found++;
-    for (const el of clickable(header).slice(0, 10)) if (await reveal(el, "click", 0)) found++;
-  } else if (where === "header-phone" && header) {
-    for (const el of clickable(header).slice(0, 6)) if (await reveal(el, "click", 0)) found++;
+    for (const el of clickable(header).slice(0, 10)) if (await reveal(el, "click", 0, true)) found++;
+  } else if (where === "header-phone" && shownHeaders.length) {
+    for (const h of shownHeaders) for (const el of clickable(h, true).slice(0, 6)) if (await reveal(el, "click", 0, true)) found++;
   } else if (where === "main") {
     const list = clickable(document.body).filter((el) => !(header && header.contains(el)) && !(footer && footer.contains(el)));
     for (const el of list.slice(0, 40)) if (await reveal(el, "click", 0)) found++;
