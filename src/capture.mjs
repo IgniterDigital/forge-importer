@@ -145,6 +145,13 @@ function extract() {
         return pos === "sticky" || pos === "fixed";
       }) ??
       null;
+  // A header that sits below a tall opening (a full-screen picture first, the menu bar after it):
+  // the first site header that comes before the main content, wherever it is on the page.
+  if (!header && main)
+    header =
+      all("header, [role=banner]").find(
+        (el) => outside(el) && !inPart(el) && el.getBoundingClientRect().height < 400 && !!(el.compareDocumentPosition(main) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ) ?? null;
   let footers = all("footer, [role=contentinfo]").filter(outside);
   if (!footers.length && main) {
     const end = document.documentElement.scrollHeight;
@@ -178,8 +185,34 @@ function extract() {
   // Within the container, step into lone wrappers so each real section stands alone.
   const sectionKids = (el) => [...el.children].filter((k) => visible(k) && k !== header && k !== footer && !k.contains(header) && !k.contains(footer) && !["STYLE", "LINK"].includes(k.tagName) && getComputedStyle(k).position !== "fixed");
   let kids = sectionKids(container);
-  while (kids.length === 1 && kids[0].children.length > 1 && sectionKids(kids[0]).length > 1) {
-    container = kids[0];
+  // Page builders (Elementor and friends) wrap the page's sections in several wrappers, one inside
+  // the next. Follow a chain of lone wrappers down to the first one that holds several parts
+  // stacked one under the other: those are the page's sections. (Parts side by side are the
+  // columns of one section, which stays whole.)
+  const stacked = (list) => {
+    const w = Math.max(...list.map((k) => k.getBoundingClientRect().width));
+    let bottom = -Infinity;
+    for (const k of list) {
+      const r = k.getBoundingClientRect();
+      if (r.top < bottom - 4 || r.width < w * 0.6) return false;
+      bottom = r.bottom;
+    }
+    return true;
+  };
+  const sectionsWithin = (el) => {
+    let cur = el;
+    for (let depth = 0; depth < 10; depth++) {
+      const k = sectionKids(cur);
+      if (k.length > 1) return stacked(k) ? cur : null;
+      if (k.length !== 1) return null;
+      cur = k[0];
+    }
+    return null;
+  };
+  while (kids.length === 1) {
+    const inner = sectionsWithin(kids[0]);
+    if (!inner) break;
+    container = inner;
     kids = sectionKids(container);
   }
   // A very tall block made of several tall parts is split into those parts.
@@ -189,6 +222,30 @@ function extract() {
     const parts = sectionKids(k).filter((p) => p.getBoundingClientRect().height > 160);
     if (h > innerHeight * 2.5 && parts.length > 1 && parts.length === sectionKids(k).length) parts.forEach((p) => sections.push(p));
     else sections.push(k);
+  }
+  // Parts of the page that sit outside its main content: a full-screen opening above the header,
+  // a band between the content and the footer. They are sections of the page like the rest.
+  if (main && sections.length) {
+    const taken = (el) => el === header || el === footer || el.contains(header) || el.contains(footer) || (header && header.contains(el)) || (footer && footer.contains(el));
+    const part = (el) =>
+      visible(el) &&
+      !["STYLE", "LINK", "SCRIPT", "NOSCRIPT"].includes(el.tagName) &&
+      !taken(el) &&
+      !el.matches("header, footer, nav, [role=banner], [role=contentinfo], [role=dialog], dialog, [aria-modal=true]") &&
+      !el.hasAttribute("data-imp-closed") &&
+      getComputedStyle(el).position !== "fixed" &&
+      el.getBoundingClientRect().height > 160 &&
+      el.getBoundingClientRect().width >= innerWidth * 0.6;
+    const before = [];
+    const after = [];
+    for (let n = main; n && n !== document.body; n = n.parentElement) {
+      const sibs = [...(n.parentElement?.children ?? [])];
+      const at = sibs.indexOf(n);
+      before.unshift(...sibs.slice(0, at).filter(part));
+      after.push(...sibs.slice(at + 1).filter(part));
+    }
+    sections.unshift(...before);
+    sections.push(...after);
   }
 
   // Each piece keeps the wrappers above it (their classes carry backgrounds, fonts, widths).
