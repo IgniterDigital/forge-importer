@@ -63,7 +63,7 @@ export async function runImport(job, { repo, token, ref, url, skip, maxPages, di
       if (res?.body) await res.body.cancel().catch(() => {});
       log(`Copying ${origin}`);
       step("Copying every page");
-      const snap = await captureSite({ origin, outDir: dir, maxPages, log, chromePath, skip: skip ?? [] });
+      const snap = await captureSite({ origin, outDir: dir, maxPages, log, onPage: (n) => (job.pages = n), chromePath, skip: skip ?? [] });
       if (!snap.pages.length) throw new Error(`No pages could be opened on ${origin}`);
       // A site Forge already publishes: copying it would copy Forge's own markup.
       if (snap.pages.some((p) => /data-forge-(main|section|region)=/.test(JSON.stringify(p.regions))))
@@ -98,7 +98,7 @@ export async function runImport(job, { repo, token, ref, url, skip, maxPages, di
     step("Starting the site");
     server = await serve(src, info, await freePort(), log);
     step("Copying every page");
-    const snap = await captureSite({ origin: server.origin, outDir: dir, maxPages, log, chromePath, skip: skip ?? [] });
+    const snap = await captureSite({ origin: server.origin, outDir: dir, maxPages, log, onPage: (n) => (job.pages = n), chromePath, skip: skip ?? [] });
     snap.repo = repo ?? localPath;
     snap.framework = info.framework;
     snap.notes = [...notes, `Started with ${server.how}`];
