@@ -426,6 +426,106 @@ async function settle(page) {
 }
 
 /**
+ * Many headers change once the page is scrolled: a clear bar turns solid, links change color, the
+ * bar gets slimmer. The site's own script does that, and it stays behind. So each piece of the
+ * header is read at the top of the page and again further down, and what changed is written on it
+ * (data-forge-scrolled) for Forge to do the same, with how far down it starts
+ * (data-forge-scrolled-at). Runs in the page; `phone`: a second look at phone width, for sizes that
+ * change differently there (data-forge-scrolled-phone).
+ */
+async function readScrolled(phone) {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const PROPS = [
+    "background-color", "background-image", "backdrop-filter", "box-shadow", "color", "opacity", "visibility", "display", "filter",
+    "fill", "stroke", "position", "top", "transform", "font-size", "letter-spacing", "height", "min-height", "max-height", "width", "max-width",
+    ...["top", "right", "bottom", "left"].flatMap((s) => [`border-${s}-color`, `border-${s}-width`, `border-${s}-style`, `padding-${s}`, `margin-${s}`]),
+    "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius",
+  ];
+  const SIZES = /^(top|height|min-|max-|width|padding|margin|font-size|letter-spacing|transform)/;
+  const HANDED = /^(color|visibility|fill|stroke|font-size|letter-spacing)$/;
+  const main = document.querySelector("main, [role=main]");
+  const bar = [...document.querySelectorAll('header, [role=banner], [lindo-section^="_global_header"], body > nav, #root > nav, #root > div > nav')].find((el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && r.top < 200 && !el.closest("footer, article");
+  });
+  if (!bar || document.documentElement.scrollHeight < innerHeight * 1.5) return 0;
+  const pieces = [bar, ...bar.querySelectorAll("*")].filter((e) => !e.parentElement?.closest("svg") && !/^(SCRIPT|STYLE|BR)$/.test(e.tagName)).slice(0, 600);
+  // The bar may be held by a wrapper that is the part that changes.
+  for (let p = bar.parentElement, i = 0; p && p !== document.body && i < 3 && !p.contains(main) && p.getBoundingClientRect().height < 400; p = p.parentElement, i++) pieces.unshift(p);
+  const read = () =>
+    pieces.map((e) => {
+      const cs = getComputedStyle(e);
+      const map = e.computedStyleMap?.();
+      return Object.fromEntries(PROPS.map((p) => {
+        let v;
+        try {
+          v = map?.get(p)?.toString();
+        } catch {
+          /* not one this browser lists */
+        }
+        // Colors are read the plain way, so "currentcolor" and variables come out as colors.
+        return [p, v && !/color|image|shadow|filter|fill|stroke/.test(p) ? v : cs.getPropertyValue(p).trim()];
+      }));
+    });
+  const marks = () => [document.documentElement, document.body, ...pieces].map((e) => `${e.getAttribute("class")}|${e.getAttribute("style")}|${[...e.attributes].length}`).join("\n");
+  const go = async (y, ms) => {
+    scrollTo({ top: y, behavior: "instant" });
+    await wait(ms);
+  };
+  await go(0, 700);
+  const [topMarks, top] = [marks(), read()];
+  let at = 40;
+  let last = 0;
+  for (const y of [5, 20, 40, 60, 80, 100, 150, 200, 300, 500, innerHeight, innerHeight + 120]) {
+    await go(y, 110);
+    if (marks() !== topMarks) {
+      at = last;
+      break;
+    }
+    last = y;
+  }
+  // Well past it, then a little back up: some headers hide on the way down and show on the way up.
+  await go(Math.max(700, at + 300), 250);
+  await go(Math.max(640, at + 240), 1000);
+  const down = read();
+  const r = bar.getBoundingClientRect();
+  const follows = r.bottom > 4 && r.top < innerHeight / 2 && r.height > 4;
+  await go(0, 900);
+  if (!follows) return 0;
+  let n = 0;
+  pieces.forEach((e, i) => {
+    const [a, b] = [top[i], down[i]];
+    const up = pieces.indexOf(e.parentElement);
+    const changed = PROPS.filter((p) => {
+      if (a[p] === b[p]) return false;
+      // Handed down from the piece around it, which already says so.
+      if (HANDED.test(p) && up >= 0 && top[up][p] === a[p] && down[up][p] === b[p]) return false;
+      const side = /^border-(top|right|bottom|left)-(color|style)$/.exec(p);
+      if (side && [a, b].every((x) => x[`border-${side[1]}-width`] === "0px" || x[`border-${side[1]}-style`] === "none")) return false;
+      return true;
+    });
+    if (phone) {
+      // Only sizes are read again: a color is a color.
+      const had = e.getAttribute("data-forge-scrolled");
+      if (!had || b["display"] === "none") return;
+      const other = had.split(";").flatMap((d) => {
+        const p = d.slice(0, d.indexOf(":"));
+        return SIZES.test(p) && b[p] !== d.slice(d.indexOf(":") + 1) && !b[p].includes(";") ? [`${p}:${b[p]}`] : [];
+      });
+      if (other.length) e.setAttribute("data-forge-scrolled-phone", other.join(";"));
+      return;
+    }
+    // (A picture written into the style itself holds semicolons: too much to carry over.)
+    const said = changed.filter((p) => !b[p].includes(";")).map((p) => `${p}:${b[p]}`);
+    if (!said.length) return;
+    e.setAttribute("data-forge-scrolled", said.join(";"));
+    n++;
+  });
+  if (n) bar.setAttribute("data-forge-scrolled-at", String(at));
+  return n;
+}
+
+/**
  * Close cookie banners, sign-up pop-ups and other overlays so they don't end up in the copy.
  * The most private choice ("Reject" / "Necessary only") is clicked first; the site's own answer is
  * remembered, so later pages open without it. Overlays that can't be closed are hidden.
@@ -914,6 +1014,8 @@ export async function captureSite({ origin, outDir, maxPages = 30, log = () => {
         if (popups.length) log(`  closed a pop-up (${popups.join(", ")})`);
         await settle(page);
         await closePopups(page);
+        const scrolled = pages.length ? 0 : await page.evaluate(readScrolled, false).catch(() => 0);
+        if (scrolled) log("  kept how the header changes on scrolling");
         const shotDesktop = await page.screenshot({ fullPage: true, type: "jpeg", quality: 60 });
         save(`shot:${path}:desktop`, shotDesktop, "image/jpeg");
         // Menus, drop-downs and accordions that are only drawn while open (see probeReveals).
@@ -927,6 +1029,7 @@ export async function captureSite({ origin, outDir, maxPages = 30, log = () => {
         const shotPhone = await page.screenshot({ fullPage: true, type: "jpeg", quality: 60 });
         save(`shot:${path}:phone`, shotPhone, "image/jpeg");
         if (first) reveals += await probe("header-phone");
+        if (first && scrolled) await page.evaluate(readScrolled, true).catch(() => 0);
         await page.setViewportSize({ width: 1440, height: 900 });
         await page.waitForTimeout(400);
         const menu = first ? await page.evaluate(menuLinks).catch(() => []) : [];
