@@ -61,6 +61,10 @@ function extract() {
     for (const [prop, attr] of [["muted", "muted"], ["autoplay", "autoplay"], ["loop", "loop"], ["playsInline", "playsinline"], ["controls", "controls"]])
       if (v[prop]) v.setAttribute(attr, "");
   }
+  // A moving background the site starts from its own code: that code stays behind, so the film
+  // has to say itself that it plays.
+  for (const v of document.querySelectorAll("video:not([controls])"))
+    if (v.loop || !v.paused) for (const a of ["autoplay", "muted", "loop", "playsinline"]) v.setAttribute(a, "");
 
   // ---- Tidy: nothing that runs code; absolute media URLs; site links as paths.
   const doomed = document.querySelectorAll("script, noscript, template, link[rel=preload], link[rel=modulepreload], [data-imp-popup]");
@@ -726,6 +730,59 @@ const normalPath = (p) => {
   }
 };
 
+/** Which pages are copied first when there's a limit: the lower, the sooner. */
+const RANK = { menu: 1, home: 2, listed: 3, linked: 4, post: 5 };
+/** An address that reads like one blog post, or a list of them. */
+const POSTISH = /^\/(blog|news|posts?|articles?|category|tag|author)\/.|\/\d{4}\/\d{2}(\/|$)/i;
+
+/** Runs in the page: the same-site links in its menus, in order. */
+function menuLinks() {
+  const out = [];
+  for (const a of document.querySelectorAll("header a[href], nav a[href], [role=navigation] a[href]")) {
+    if (a.closest("footer")) continue;
+    const u = new URL(a.href, location.href);
+    if (u.origin === location.origin) out.push(u.pathname);
+  }
+  return out;
+}
+
+/**
+ * The pages a site lists for search engines. WordPress and others split the list: the sitemap
+ * names more sitemaps, for pages, posts, categories and so on, which are read too. Everything is
+ * asked for at the site's own address, whatever address the file writes.
+ */
+export async function sitemapPages(ctx, origin) {
+  const read = async (path) => {
+    try {
+      const r = await ctx.request.get(origin + path, { timeout: 8000 });
+      return r.ok() ? await r.text() : "";
+    } catch {
+      return "";
+    }
+  };
+  const locs = (xml) =>
+    [...xml.matchAll(/<loc>\s*(?:<!\[CDATA\[)?\s*([^<\]]+?)\s*(?:\]\]>)?\s*<\/loc>/g)].flatMap((m) => {
+      try {
+        const u = new URL(m[1].replace(/&amp;/g, "&"));
+        return [u.pathname + u.search];
+      } catch {
+        return [];
+      }
+    });
+  let xml = "";
+  for (const path of ["/sitemap.xml", "/sitemap_index.xml", "/wp-sitemap.xml"]) {
+    xml = await read(path);
+    if (/<(urlset|sitemapindex)/.test(xml)) break;
+  }
+  if (!/<sitemapindex/.test(xml)) return locs(xml).map((path) => ({ path, post: false }));
+  const out = [];
+  const isPost = (p) => /post|categor|tag|author|news|blog|product/i.test(p) && !/page/i.test(p);
+  const lists = locs(xml).sort((a, b) => isPost(a) - isPost(b));
+  for (const list of lists.slice(0, 20))
+    for (const path of locs(await read(list))) out.push({ path, post: isPost(list) });
+  return out;
+}
+
 /**
  * Merge one page's rule list into the site-wide one: union of "used". A rule seen for the first
  * time goes right after the rule it followed on this page, so the order the cascade depends on
@@ -783,7 +840,7 @@ function cssText(list) {
  * Copy the site at `origin`. Returns the snapshot Forge imports; pictures, fonts and screenshots
  * are written to `outDir/assets`.
  */
-export async function captureSite({ origin, outDir, maxPages = 30, log = () => {}, chromePath, skip = [] }) {
+export async function captureSite({ origin, outDir, maxPages = 30, log = () => {}, onPage = () => {}, chromePath, skip = [] }) {
   // Parts of the site Forge brings in another way (a blog's posts go into Forge's blog).
   const skipped = (p) => skip.some((s) => p === s || p.startsWith(`${s}/`));
   const assetsDir = join(outDir, "assets");
@@ -809,28 +866,34 @@ export async function captureSite({ origin, outDir, maxPages = 30, log = () => {
       }
     });
     const page = await ctx.newPage();
-    const queue = ["/"];
-    const seen = new Set(["/"]);
+    // What's waiting to be copied, the pages that matter most first (see RANK).
+    const queue = new Map([["/", 0]]);
+    const taken = new Set();
+    const add = (p, rank) => {
+      if (!p || taken.has(p) || SKIP_PATH.test(p) || SKIP_EXT.test(p) || skipped(p)) return;
+      queue.set(p, Math.min(queue.get(p) ?? 99, rank));
+    };
+    const next = () => {
+      let best = null;
+      for (const [p, rank] of queue) if (best === null || rank < queue.get(best)) best = p;
+      queue.delete(best);
+      taken.add(best);
+      return best;
+    };
     // Pages listed in a sitemap are found too.
-    try {
-      const sm = await ctx.request.get(`${origin}/sitemap.xml`, { timeout: 8000 });
-      if (sm.ok())
-        for (const m of (await sm.text()).matchAll(/<loc>\s*([^<]+?)\s*<\/loc>/g)) {
-          const p = normalPath(new URL(m[1]).pathname);
-          if (p && !seen.has(p) && !SKIP_PATH.test(p) && !SKIP_EXT.test(p) && !skipped(p)) {
-            seen.add(p);
-            queue.push(p);
-          }
-        }
-    } catch {
-      /* no sitemap */
+    const posts = new Set();
+    for (const { path, post } of await sitemapPages(ctx, origin)) {
+      const p = normalPath(path);
+      if (post && p) posts.add(p);
+      add(p, post ? RANK.post : RANK.listed);
     }
+    const rankOf = (p, rank) => (posts.has(p) || POSTISH.test(p) ? RANK.post : rank);
     const pages = [];
     const serverErrors = [];
     let css = [];
     const external = new Set();
-    while (queue.length && pages.length < maxPages) {
-      const path = queue.shift();
+    while (queue.size && pages.length < maxPages) {
+      const path = next();
       log(`Copying ${path}`);
       try {
         const res = await page.goto(origin + path, { waitUntil: "networkidle", timeout: 45_000 });
@@ -866,6 +929,7 @@ export async function captureSite({ origin, outDir, maxPages = 30, log = () => {
         if (first) reveals += await probe("header-phone");
         await page.setViewportSize({ width: 1440, height: 900 });
         await page.waitForTimeout(400);
+        const menu = first ? await page.evaluate(menuLinks).catch(() => []) : [];
         const planted = await page.evaluate(plantReveals).catch(() => 0);
         if (planted) log(`  kept ${planted} menu${planted === 1 ? "" : "s"} and drop-down${planted === 1 ? "" : "s"} that open on hover or click`);
         const data = await page.evaluate(extract);
@@ -878,14 +942,14 @@ export async function captureSite({ origin, outDir, maxPages = 30, log = () => {
         if (measured) log(`  measured ${measured} of ${data.regions.sections.length} section${data.regions.sections.length === 1 ? "" : "s"}`);
         css = mergeRules(css, data.css.flatMap((s) => s.rules));
         data.external.forEach((h) => external.add(h));
+        // The menu decides which pages matter: it names them, in order.
+        if (first) for (const l of menu) add(normalPath(l), RANK.menu);
         for (const l of data.links) {
           const p = normalPath(l);
-          if (p && !seen.has(p) && !SKIP_PATH.test(p) && !SKIP_EXT.test(p) && !skipped(p)) {
-            seen.add(p);
-            queue.push(p);
-          }
+          if (p) add(p, rankOf(p, first ? RANK.home : RANK.linked));
         }
         const { css: _c, external: _e, links: _l, ...rest } = data;
+        onPage(pages.length + 1);
         pages.push({ path: finalPath ?? path, ...rest, shots: { desktop: `shot:${path}:desktop`, phone: `shot:${path}:phone` } });
       } catch (e) {
         log(`  couldn't copy ${path}: ${e.message.split("\n")[0]}`);
