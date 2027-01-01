@@ -6,6 +6,13 @@ RUN npm install -g pnpm@10 yarn@1 bun@1 \
  && apt-get update && apt-get install -y --no-install-recommends git hugo \
  && rm -rf /var/lib/apt/lists/*
 
+# Google Chrome, for pictures of pages with films: Playwright's Chromium can't play MP4. If it can't
+# be installed, the service still works and films show their cover picture (see render.mjs).
+RUN (curl -fsSL -o /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb \
+ && apt-get update && apt-get install -y --no-install-recommends /tmp/chrome.deb) \
+ || echo "Google Chrome was not installed"; \
+ rm -rf /tmp/chrome.deb /var/lib/apt/lists/*
+
 WORKDIR /app
 COPY package.json package-lock.json* ./
 RUN npm install --omit=dev --no-audit --no-fund
