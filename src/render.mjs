@@ -15,6 +15,7 @@
  *
  * One browser is kept running and shared; at most two pages are drawn at once.
  */
+import { existsSync } from "node:fs";
 import { chromium } from "playwright-core";
 import { publicSite } from "./site-address.mjs";
 
@@ -33,10 +34,14 @@ async function publicHost(u) {
 let running = 0;
 const waiting = [];
 
+// Playwright's own Chromium can't play MP4 (H.264), so films came out black in pictures. Google
+// Chrome can; the Dockerfile installs it here. Without it, Chromium still draws everything else.
+const FILM_CHROME = "/opt/google/chrome/chrome";
+
 async function getBrowser(chromePath) {
   if (browser?.isConnected()) return browser;
   browser = await chromium.launch({
-    executablePath: chromePath,
+    executablePath: chromePath ?? (existsSync(FILM_CHROME) ? FILM_CHROME : undefined),
     args: ["--no-sandbox", "--disable-dev-shm-usage"],
   });
   return browser;
@@ -173,6 +178,46 @@ function pageInfoInPage() {
 }
 
 /**
+ * Runs inside the page: brings every film in the picture to a real frame and holds it there. A page
+ * drawn for the editor doesn't play its films, and a film's very first frame is often black, so each
+ * one is moved a little way in. One that won't load keeps its cover picture.
+ */
+async function holdFilmsInPage({ height, wait }) {
+  const films = Array.from(document.querySelectorAll("video")).filter((v) => {
+    const r = v.getBoundingClientRect();
+    return r.width > 40 && r.height > 40 && r.top < height && r.bottom > 0 && getComputedStyle(v).display !== "none";
+  });
+  const until = (v, event, ready) =>
+    ready() ? Promise.resolve() : new Promise((ok) => v.addEventListener(event, () => ok(), { once: true }));
+  const hold = async (v) => {
+    v.muted = true;
+    // Films that wait for the site's own script carry their address in data-src.
+    for (const s of [v, ...v.querySelectorAll("source")])
+      if (!s.getAttribute("src") && s.getAttribute("data-src")) s.setAttribute("src", s.getAttribute("data-src"));
+    v.preload = "auto";
+    if (v.readyState < 1) {
+      const known = until(v, "loadedmetadata", () => false);
+      v.load();
+      await known;
+    }
+    v.pause();
+    const at = Number.isFinite(v.duration) ? Math.min(2, v.duration / 2) : 0;
+    if (at > 0) {
+      const there = until(v, "seeked", () => false);
+      v.currentTime = at;
+      await there;
+    }
+    await until(v, "loadeddata", () => v.readyState >= 2);
+    v.pause();
+  };
+  await Promise.race([
+    Promise.all(films.map((v) => hold(v).catch(() => {}))),
+    new Promise((ok) => setTimeout(ok, wait)),
+  ]);
+  return films.length;
+}
+
+/**
  * still: a preview picture instead (site cards): just the top `height` pixels at half size, with no
  * scrolling through the page and nothing inspected.
  *
@@ -226,6 +271,7 @@ export async function renderPage(input) {
           }
           scrollTo(0, 0);
         });
+        if (still) await page.evaluate(holdFilmsInPage, { height: still, wait: 10_000 }).catch(() => {});
         await page.waitForTimeout(500);
         const info = await page.evaluate(pageInfoInPage);
         const atPoints = [];
