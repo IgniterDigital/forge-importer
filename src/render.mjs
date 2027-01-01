@@ -218,6 +218,32 @@ async function holdFilmsInPage({ height, wait }) {
 }
 
 /**
+ * Pages are drawn asking for less motion, so entrances and sliders hold still. Some sites hide
+ * their film for visitors who ask for that; a preview picture shows it, as most visitors see it.
+ * Only films that show when motion is welcome are brought back (not one hidden on this screen).
+ */
+async function showCalmedFilms(page) {
+  const mark = (attr) =>
+    page.evaluate((attr) => {
+      let n = 0;
+      for (const v of document.querySelectorAll("video"))
+        if (getComputedStyle(v).display === "none") {
+          v.setAttribute(attr, "");
+          n++;
+        }
+      return n;
+    }, attr);
+  if (!(await mark("data-hidden-calm"))) return;
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await mark("data-hidden-always");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.evaluate(() => {
+    for (const v of document.querySelectorAll("video[data-hidden-calm]:not([data-hidden-always])"))
+      v.style.setProperty("display", "block", "important");
+  });
+}
+
+/**
  * still: a preview picture instead (site cards): just the top `height` pixels at half size, with no
  * scrolling through the page and nothing inspected.
  *
@@ -271,7 +297,10 @@ export async function renderPage(input) {
           }
           scrollTo(0, 0);
         });
-        if (still) await page.evaluate(holdFilmsInPage, { height: still, wait: 10_000 }).catch(() => {});
+        if (still) {
+          await showCalmedFilms(page).catch(() => {});
+          await page.evaluate(holdFilmsInPage, { height: still, wait: 10_000 }).catch(() => {});
+        }
         await page.waitForTimeout(500);
         const info = await page.evaluate(pageInfoInPage);
         const atPoints = [];
